@@ -817,6 +817,50 @@ TEST_CASE("Stable C++API: DataChunk capacity", "[cpp_api]") {
 	REQUIRE(chunk.GetRowCount() == 0);
 }
 
+TEST_CASE("Stable C++API: Vector Reserve keeps the size and the rows past it", "[cpp_api]") {
+	using namespace duckdb::cxx;
+
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	std::vector<LogicalType> types;
+	types.push_back(factory.ParseType("INTEGER[]"));
+	DataChunk chunk(factory, types);
+	auto lists = chunk.GetVector(0);
+	auto elements = lists.GetChild(0);
+
+	constexpr idx_t COUNT = 3 * STANDARD_VECTOR_SIZE;
+	elements.Reserve(1);
+	auto capacity = elements.GetCapacity();
+	auto *data = elements.GetDataMutable<int32_t>();
+	for (idx_t i = 0; i < COUNT; i++) {
+		if (i == capacity) {
+			elements.Reserve(i + 1);
+			REQUIRE(elements.GetCapacity() > capacity);
+			capacity = elements.GetCapacity();
+			data = elements.GetDataMutable<int32_t>();
+		}
+		data[i] = static_cast<int32_t>(i);
+	}
+	REQUIRE(elements.GetSize() == 0);
+	elements.SetSize(COUNT);
+	REQUIRE(elements.GetCapacity() == capacity);
+	REQUIRE(elements.GetDataMutable<int32_t>() == data);
+
+	lists.SetSize(1);
+	lists.GetDataMutable<list_entry_t>()[0] = {0, COUNT};
+	bool matches = true;
+	for (idx_t i = 0; i < COUNT; i++) {
+		matches = matches && data[i] == static_cast<int32_t>(i);
+	}
+	REQUIRE(matches);
+
+	elements.MakeSequence(0, 1, 10);
+	REQUIRE_THROWS_MATCHES(elements.Reserve(10), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+	REQUIRE_THROWS_MATCHES(elements.GetCapacity(), Exception, HasErrorCode(DUCKDB_V2_ERROR_INPUT_INVALID));
+}
+
 TEST_CASE("Stable C++API: vector cast and try cast", "[cpp_api]") {
 	using namespace duckdb::cxx;
 	auto db = Instance(":memory:");

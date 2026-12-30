@@ -168,6 +168,155 @@ TEST_CASE("V2: vector_set_size auto-reserves", "[capi_v2][vector_write]") {
 	REQUIRE(duckdb_v2_data_chunk_destroy(&chunk) == DUCKDB_V2_ERROR_NONE);
 }
 
+TEST_CASE("V2: vector_reserve grows without changing the size", "[capi_v2][vector_write]") {
+	EnvFixture fx;
+	auto list_type = MakeListType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	duckdb_v2_logical_type_handle types[1] = {list_type};
+
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	auto rc = duckdb_v2_data_chunk_create(fx.factory, types, 1, &chunk, nullptr);
+	duckdb_v2_logical_type_destroy(&list_type);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+
+	duckdb_v2_vector_handle vec = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vector_handle child = nullptr;
+	REQUIRE(duckdb_v2_vector_get_child(vec, 0, &child, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	idx_t capacity = 0;
+	REQUIRE(duckdb_v2_vector_get_capacity(child, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(capacity >= STANDARD_VECTOR_SIZE);
+
+	// Append one element at a time, never declaring a size: growing keeps the elements and NULLs past it.
+	constexpr idx_t COUNT = 20000;
+	int32_t *data = nullptr;
+	uint64_t *validity = nullptr;
+	idx_t reallocations = 0;
+	capacity = 0;
+	for (idx_t i = 0; i < COUNT; i++) {
+		if (i >= capacity) {
+			REQUIRE(duckdb_v2_vector_reserve(child, i + 1, nullptr) == DUCKDB_V2_ERROR_NONE);
+			REQUIRE(duckdb_v2_vector_get_capacity(child, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+			REQUIRE(capacity > i);
+			void *raw = nullptr;
+			REQUIRE(duckdb_v2_vector_get_data_mutable(child, &raw, nullptr) == DUCKDB_V2_ERROR_NONE);
+			data = static_cast<int32_t *>(raw);
+			REQUIRE(duckdb_v2_vector_flat_get_validity_mutable(child, &validity, nullptr) == DUCKDB_V2_ERROR_NONE);
+			reallocations++;
+		}
+		data[i] = static_cast<int32_t>(i);
+		if (i % 7 == 0) {
+			validity[i / 64] &= ~(uint64_t(1) << (i % 64));
+		}
+	}
+	REQUIRE(reallocations < 10);
+	idx_t size = 99;
+	REQUIRE(duckdb_v2_vector_get_size(child, &size, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(size == 0);
+
+	// Neither a smaller reservation nor a size within the capacity moves the buffer.
+	const auto old_capacity = capacity;
+	REQUIRE(duckdb_v2_vector_reserve(child, 1, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vector_set_size(child, COUNT, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vector_get_capacity(child, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(capacity == old_capacity);
+	void *raw = nullptr;
+	REQUIRE(duckdb_v2_vector_get_data_mutable(child, &raw, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(raw == data);
+	bool matches = true;
+	for (idx_t i = 0; i < COUNT; i++) {
+		const bool valid = validity[i / 64] & (uint64_t(1) << (i % 64));
+		matches = matches && data[i] == static_cast<int32_t>(i) && valid == (i % 7 != 0);
+	}
+	REQUIRE(matches);
+
+	REQUIRE(duckdb_v2_data_chunk_destroy(&chunk) == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2: vector_reserve grows STRUCT fields with their parent", "[capi_v2][vector_write]") {
+	EnvFixture fx;
+	auto struct_type = MakeStructType(fx.factory, {"a"}, {DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER});
+	duckdb_v2_logical_type_handle types[1] = {struct_type};
+
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	auto rc = duckdb_v2_data_chunk_create(fx.factory, types, 1, &chunk, nullptr);
+	duckdb_v2_logical_type_destroy(&struct_type);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+
+	duckdb_v2_vector_handle vec = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vector_reserve(vec, 5000, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	duckdb_v2_vector_handle field = nullptr;
+	REQUIRE(duckdb_v2_vector_get_child(vec, 0, &field, nullptr) == DUCKDB_V2_ERROR_NONE);
+	for (auto *vector : {vec, field}) {
+		idx_t capacity = 0;
+		REQUIRE(duckdb_v2_vector_get_capacity(vector, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(capacity >= 5000);
+		idx_t size = 99;
+		REQUIRE(duckdb_v2_vector_get_size(vector, &size, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(size == 0);
+	}
+
+	REQUIRE(duckdb_v2_data_chunk_destroy(&chunk) == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2: vector_reserve covers the fields of a sliced STRUCT", "[capi_v2][vector_write]") {
+	// Built internally: slicing gives the STRUCT the default capacity, and its ARRAY field only the sliced rows.
+	const auto array_type = duckdb::LogicalType::ARRAY(duckdb::LogicalType::INTEGER, 2);
+	duckdb::Vector source(duckdb::LogicalType::STRUCT({{"a", array_type}}));
+	duckdb::FlatVector::SetSize(source, 3);
+	duckdb::SelectionVector sel(3);
+	for (idx_t i = 0; i < 3; i++) {
+		sel.set_index(i, 2 - i);
+	}
+	duckdb::Vector sliced(source, sel, 3);
+	sliced.Flatten();
+
+	auto vec = reinterpret_cast<duckdb_v2_vector_handle>(&sliced);
+	duckdb_v2_vector_handle field = nullptr;
+	REQUIRE(duckdb_v2_vector_get_child(vec, 0, &field, nullptr) == DUCKDB_V2_ERROR_NONE);
+	for (idx_t rows : {idx_t(3), idx_t(STANDARD_VECTOR_SIZE)}) {
+		REQUIRE(duckdb_v2_vector_reserve(vec, rows, nullptr) == DUCKDB_V2_ERROR_NONE);
+		idx_t capacity = 0;
+		REQUIRE(duckdb_v2_vector_get_capacity(vec, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(capacity >= rows);
+		idx_t field_capacity = 0;
+		REQUIRE(duckdb_v2_vector_get_capacity(field, &field_capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(field_capacity >= capacity);
+	}
+	REQUIRE(duckdb_v2_vector_set_size(vec, STANDARD_VECTOR_SIZE, nullptr) == DUCKDB_V2_ERROR_NONE);
+}
+
+TEST_CASE("V2: vector_reserve and vector_get_capacity reject bad arguments", "[capi_v2][vector_write]") {
+	EnvFixture fx;
+	auto int_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	duckdb_v2_logical_type_handle types[1] = {int_type};
+
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	auto rc = duckdb_v2_data_chunk_create(fx.factory, types, 1, &chunk, nullptr);
+	duckdb_v2_logical_type_destroy(&int_type);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vector_handle vec = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	idx_t capacity = 0;
+	REQUIRE(duckdb_v2_vector_reserve(nullptr, 10, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_vector_get_capacity(nullptr, &capacity, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_vector_get_capacity(vec, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	// Past the maximum vector size: the vector stays as it was.
+	REQUIRE(duckdb_v2_vector_reserve(vec, idx_t(1) << 60, nullptr) != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vector_get_capacity(vec, &capacity, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(capacity == STANDARD_VECTOR_SIZE);
+
+	REQUIRE(duckdb_v2_vector_make_sequence(vec, 0, 1, 10, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vector_reserve(vec, 10, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_vector_get_capacity(vec, &capacity, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	REQUIRE(duckdb_v2_data_chunk_destroy(&chunk) == DUCKDB_V2_ERROR_NONE);
+}
+
 // ---------------------------------------------------------------------------
 // vector_reference
 // ---------------------------------------------------------------------------

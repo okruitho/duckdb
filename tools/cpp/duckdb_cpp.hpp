@@ -3059,6 +3059,16 @@ public:
 	/// cardinality: size every column alike.
 	auto SetSize(idx_t size) -> void;
 
+	/// How many rows the vector has room for. Rows past `GetSize` can be written, then declared with `SetSize`.
+	/// @throws InvalidInputException Unless the vector is FLAT.
+	auto GetCapacity() const -> idx_t;
+
+	/// Makes room for at least `capacity` rows without changing the size. Growing keeps every row written so far,
+	/// including rows past the size, and invalidates views and pointers taken earlier. It is geometric, so it can be
+	/// called per appended row. With room to spare this does nothing, and neither does a later `SetSize` reallocate.
+	/// @throws InvalidInputException Unless the vector is FLAT.
+	auto Reserve(idx_t capacity) -> void;
+
 	/// Reads the vector in a single call, so that the per-row work afterwards is inline.
 	/// @return A view borrowed from the vector. Taking the view of a DICTIONARY vector may flatten the vector it
 	/// selects from, which invalidates views taken from that one earlier.

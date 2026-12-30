@@ -9806,7 +9806,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_size(duckdb_v2_vector_handle v
  * Sets the number of elements in the vector.
  *
  * The counterpart of vector_get_size: it declares how many logical elements the vector now holds. It reserves enough
- * space for size logical elements.
+ * space for size logical elements. To make room without declaring the elements, use vector_reserve.
  *
  * history:
  * - unstable: v2.0.0
@@ -9818,6 +9818,53 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_size(duckdb_v2_vector_handle v
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_set_size(duckdb_v2_vector_handle vector, idx_t size,
                                                        duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of elements a FLAT vector has room for.
+ *
+ * Elements between vector_get_size and the capacity can be written through the mutable data and validity pointers, but
+ * hold nothing until then. Declare them with vector_set_size once they are written.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param vector The vector. Must be FLAT, as must the fields of a STRUCT and the elements of an ARRAY.
+ * @param out_capacity Receives the number of elements the vector has room for.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_get_capacity(duckdb_v2_vector_handle vector, idx_t *out_capacity,
+                                                           duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Makes room for at least capacity elements in a FLAT vector, without changing its size.
+ *
+ * Use it to append an unknown number of elements, such as those of a LIST's child: reserve when the elements no longer
+ * fit, write them, and declare the final size once with vector_set_size. The size then never covers an element that is
+ * not written yet, also when writing stops halfway.
+ *
+ * Growing keeps every element below the old capacity, including those past the size, and invalidates the pointers and
+ * views taken from the vector and its descendants. The capacity grows geometrically, so reserving one more element at a
+ * time is cheap on average. It never shrinks: when there is room already, nothing changes and pointers stay valid. The
+ * same holds for a vector_set_size within the capacity.
+ *
+ * The fields of a STRUCT and the elements of an ARRAY grow with their parent. The child of a LIST or MAP has its own
+ * capacity.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param vector The vector. Must be FLAT, as must the fields of a STRUCT and the elements of an ARRAY.
+ * @param capacity The number of elements to make room for.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vector_reserve(duckdb_v2_vector_handle vector, idx_t capacity,
+                                                      duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE

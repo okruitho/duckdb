@@ -2641,6 +2641,16 @@ auto Vector::SetSize(idx_t size) -> void {
 	CheckedAPICall(duckdb_v2_vector_set_size, handle(), size);
 }
 
+auto Vector::GetCapacity() const -> idx_t {
+	idx_t capacity = 0;
+	CheckedAPICall(duckdb_v2_vector_get_capacity, handle(), &capacity);
+	return capacity;
+}
+
+auto Vector::Reserve(idx_t capacity) -> void {
+	CheckedAPICall(duckdb_v2_vector_reserve, handle(), capacity);
+}
+
 auto Vector::GetView() const -> VectorView {
 	duckdb_v2_vector_view view {};
 	CheckedAPICall(duckdb_v2_vector_get_view, handle(), &view);

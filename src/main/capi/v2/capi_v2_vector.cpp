@@ -421,6 +421,65 @@ DUCKDB_V2_ERROR duckdb_v2_vector_set_size(duckdb_v2_vector_handle vector, idx_t 
 	});
 }
 
+namespace {
+
+// A sliced STRUCT or ARRAY can claim more capacity than its children have, so ask every child that shares its rows.
+duckdb::idx_t GetRowCapacity(const duckdb::Vector &vec) {
+	if (vec.GetVectorType() != duckdb::VectorType::FLAT_VECTOR) {
+		throw duckdb::InvalidInputException("The capacity of a vector requires it and the children that share its rows "
+		                                    "to be FLAT; call duckdb_v2_vector_flatten first");
+	}
+	auto capacity = duckdb::FlatVector::GetCapacity(vec);
+	switch (vec.GetType().InternalType()) {
+	case duckdb::PhysicalType::STRUCT:
+		for (auto &child : duckdb::StructVector::GetEntries(vec)) {
+			capacity = duckdb::MinValue(capacity, GetRowCapacity(child));
+		}
+		return capacity;
+	case duckdb::PhysicalType::ARRAY:
+		return duckdb::MinValue(capacity, GetRowCapacity(duckdb::ArrayVector::GetChild(vec)) /
+		                                      duckdb::ArrayType::GetSize(vec.GetType()));
+	default:
+		return capacity;
+	}
+}
+
+void ReserveRows(duckdb::Vector &vec, duckdb::idx_t capacity) {
+	vec.Reserve(capacity);
+	switch (vec.GetType().InternalType()) {
+	case duckdb::PhysicalType::STRUCT:
+		for (auto &child : duckdb::StructVector::GetEntries(vec)) {
+			ReserveRows(child, capacity);
+		}
+		break;
+	case duckdb::PhysicalType::ARRAY:
+		ReserveRows(duckdb::ArrayVector::GetChildMutable(vec), capacity * duckdb::ArrayType::GetSize(vec.GetType()));
+		break;
+	default:
+		break;
+	}
+}
+
+} // namespace
+
+DUCKDB_V2_ERROR duckdb_v2_vector_get_capacity(duckdb_v2_vector_handle vector, idx_t *out_capacity,
+                                              duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(vector);
+	DUCKDB_CHECK_ARG(out_capacity);
+	return WithErrorHandler(err, [&]() { *out_capacity = GetRowCapacity(*Convert(vector)); });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_vector_reserve(duckdb_v2_vector_handle vector, idx_t capacity,
+                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(vector);
+	return WithErrorHandler(err, [&]() {
+		auto &vec = *Convert(vector);
+		if (GetRowCapacity(vec) < capacity) {
+			ReserveRows(vec, capacity);
+		}
+	});
+}
+
 // ---------------------------------------------------------------------------
 // Single-cell value bridge
 // ---------------------------------------------------------------------------

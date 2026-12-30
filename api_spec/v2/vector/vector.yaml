@@ -309,7 +309,7 @@ functions:
       Sets the number of elements in the vector.
 
       The counterpart of vector_get_size: it declares how many logical elements the vector now holds. It reserves enough
-      space for size logical elements.
+      space for size logical elements. To make room without declaring the elements, use vector_reserve.
     role: setter
     belongs_to: vector
     parameters:
@@ -319,6 +319,65 @@ functions:
       size:
         type: idx
         description: The new number of logical elements.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+  vector_get_capacity:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-30"]
+    description: |
+      Returns the number of elements a FLAT vector has room for.
+
+      Elements between vector_get_size and the capacity can be written through the mutable data and validity pointers,
+      but hold nothing until then. Declare them with vector_set_size once they are written.
+    role: getter
+    belongs_to: vector
+    parameters:
+      vector:
+        type: vector
+        description: The vector. Must be FLAT, as must the fields of a STRUCT and the elements of an ARRAY.
+      out_capacity:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of elements the vector has room for.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+  vector_reserve:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-30"]
+    description: |
+      Makes room for at least capacity elements in a FLAT vector, without changing its size.
+
+      Use it to append an unknown number of elements, such as those of a LIST's child: reserve when the elements no
+      longer fit, write them, and declare the final size once with vector_set_size. The size then never covers an
+      element that is not written yet, also when writing stops halfway.
+
+      Growing keeps every element below the old capacity, including those past the size, and invalidates the pointers
+      and views taken from the vector and its descendants. The capacity grows geometrically, so reserving one more
+      element at a time is cheap on average. It never shrinks: when there is room already, nothing changes and pointers
+      stay valid. The same holds for a vector_set_size within the capacity.
+
+      The fields of a STRUCT and the elements of an ARRAY grow with their parent. The child of a LIST or MAP has its own
+      capacity.
+    role: setter
+    belongs_to: vector
+    parameters:
+      vector:
+        type: vector
+        description: The vector. Must be FLAT, as must the fields of a STRUCT and the elements of an ARRAY.
+      capacity:
+        type: idx
+        description: The number of elements to make room for.
       err:
         type: error_info
         indirection: 1
